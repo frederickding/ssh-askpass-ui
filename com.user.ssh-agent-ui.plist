@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Personal ssh-agent that pops native macOS UI for FIDO2/SK presence and for
+  `ssh-add -c` key-use confirmation.
+
+  Why a private agent instead of the system one (com.openssh.ssh-agent):
+   * The system agent's plist lives under /System/Library/LaunchAgents and is
+     SIP-protected, so you cannot add EnvironmentVariables to it.
+   * Setting SSH_ASKPASS_REQUIRE=force via `launchctl setenv` would leak into
+     EVERY process in your GUI session, forcing interactive `ssh` passphrase
+     prompts into popups too. Scoping the env to a dedicated agent avoids that.
+
+  Install:
+    install -m 755 ssh-askpass-macos ~/bin/ssh-askpass-macos   # edit path below to match
+    cp com.user.ssh-agent-ui.plist ~/Library/LaunchAgents/
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.user.ssh-agent-ui.plist
+  Then point your shell at it:
+    export SSH_AUTH_SOCK="$HOME/.ssh/agent-ui.sock"
+  Load keys with confirmation required:
+    ssh-add -c ~/.ssh/id_ed25519_sk
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.user.ssh-agent-ui</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/bin/ssh-agent</string>
+		<string>-D</string>
+		<string>-a</string>
+		<string>/Users/CHANGEME/.ssh/agent-ui.sock</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>SSH_ASKPASS</key>
+		<string>/Users/CHANGEME/bin/ssh-askpass-macos</string>
+		<key>SSH_ASKPASS_REQUIRE</key>
+		<string>force</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+</dict>
+</plist>

@@ -1,0 +1,67 @@
+#!/usr/bin/osascript
+--
+-- ssh-askpass-macos — pure-AppleScript SSH_ASKPASS bridge for macOS.
+--
+-- OpenSSH execs this program with the prompt text as argv[1] and selects the
+-- behaviour via the SSH_ASKPASS_PROMPT environment variable (see readpass.c:
+-- ssh_askpass / read_passphrase / ask_permission / notify_start in this tree):
+--
+--   "none"    FIDO2/SK presence ("touch your key") notification. The caller
+--             keeps us alive during the touch and SIGTERMs us on completion.
+--   "confirm" `ssh-add -c` key-use / mux confirmation. Empty or "yes" on
+--             stdout with exit 0 = ALLOW; any non-zero exit = DENY.
+--   (unset)   Secret entry: key passphrase or FIDO2 PIN -> print to stdout.
+--
+-- SECURITY DESIGN
+--   * No shell, no `do shell script`, no `do script`, no subprocess of any
+--     kind is ever invoked. There is no command line to inject into.
+--   * The prompt (argv[1]) and the SSH_ASKPASS_PROMPT value arrive as string
+--     VALUES — passed straight to `display dialog` as data — and are never
+--     concatenated into executable code. AppleScript-injection is therefore
+--     structurally impossible: hostile prompt text can only ever be displayed.
+--   * The secret is read from the dialog and written only to stdout (which is
+--     the pipe OpenSSH gave us). It is never placed in an env var, an argv,
+--     a temp file, or a log.
+--   * "confirm" requires an explicit click on Allow; Escape / closing / the
+--     Deny button all deny (osascript exits non-zero), so a stray keypress
+--     cannot approve key use.
+
+on run argv
+	set thePrompt to "ssh is requesting authentication"
+	if (count of argv) > 0 then set thePrompt to (item 1 of argv) as text
+
+	set mode to ""
+	try
+		set mode to (system attribute "SSH_ASKPASS_PROMPT") as text
+	end try
+
+	if mode is "none" then
+		-- Presence/touch notice. Persist until the caller SIGTERMs us; the
+		-- 300s cap is only a safety net so an abandoned dialog can't linger.
+		try
+			display dialog thePrompt with title "SSH Security Key" ¬
+				buttons {"OK"} default button "OK" with icon caution ¬
+				giving up after 300
+		end try
+		return
+
+	else if mode is "confirm" then
+		-- Deny is the cancel button (Escape/close => deny). No default button,
+		-- so the user must deliberately click Allow to approve.
+		display dialog thePrompt with title "SSH Agent — Confirm Key Use" ¬
+			buttons {"Deny", "Allow"} cancel button "Deny" with icon caution
+		if (button returned of result) is "Allow" then
+			return "yes"
+		else
+			error number -128 -- anything but an explicit Allow denies
+		end if
+
+	else
+		-- Secret entry (passphrase / PIN). Hidden answer; Cancel -> deny.
+		set r to display dialog thePrompt with title "SSH Authentication" ¬
+			default answer "" with hidden answer ¬
+			buttons {"Cancel", "OK"} default button "OK" cancel button "Cancel" ¬
+			with icon caution
+		return text returned of r
+	end if
+end run
