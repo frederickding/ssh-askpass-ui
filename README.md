@@ -16,8 +16,9 @@ missing program plus the glue to wire it into a launchd agent.
 
 | File | What it is |
 |------|------------|
-| `ssh-askpass-macos` | Pure-AppleScript (`#!/usr/bin/osascript`) askpass program. |
-| `de.sektioneins.ssh-agent-ui.plist` | LaunchAgent running a *private* `ssh-agent` with askpass enabled. |
+| `ssh-askpass-ui` | Pure-AppleScript (`#!/usr/bin/osascript`) askpass program. |
+| `de.sektioneins.ssh-agent-ui.plist` | LaunchAgent template: a *private* `ssh-agent` with askpass enabled. |
+| `install.sh` | Installs/uninstalls the askpass and the LaunchAgent for the current user. |
 | `README.md` | This file. |
 
 ## How it works
@@ -46,89 +47,76 @@ Two rules from OpenSSH's `readpass.c` shape the whole design:
 
 ## Setup
 
-### 1. Install the askpass program
+### 1. Install the askpass and the agent
 
-The program goes into `~/bin`, deliberately **not** `~/.local/bin`. Package
-managers and installers such as `uv tool`, `pipx` or the `claude` installer
-routinely drop and replace executables in `~/.local/bin`. Keeping the askpass
-out of that directory means no tool update can overwrite or replace the
-program your agent runs on every confirm/PIN prompt by accident. See
-[Security notes](#security-notes).
-
-Pick one of two approaches.
-
-**Option A — copy (frozen snapshot).** A standalone copy in `~/bin` that doesn't
-change when the repo does:
+Run `install.sh` from the repo checkout:
 
 ```sh
-mkdir -p ~/bin
-install -m 755 ssh-askpass-macos ~/bin/ssh-askpass-macos
+./install.sh            # link ~/bin/ssh-askpass-ui to this checkout (default)
+./install.sh --copy     # or: install a standalone copy
 ```
 
-**Option B — symlink to the repo (git update path).** Point `~/bin` at the repo
-working copy so `git pull` updates the program in place. Run this from the
-`askpass-ui` directory so `$(pwd)` resolves to an **absolute** symlink target:
+The script:
+
+1. links (or copies) the askpass program to `~/bin/ssh-askpass-ui`;
+2. writes `~/Library/LaunchAgents/de.sektioneins.ssh-agent-ui.plist` from the
+   template in this repo and fills in your absolute paths, since launchd does
+   not expand `~`;
+3. (re)loads the agent and checks that it answers on `~/.ssh/agent-ui.sock`.
+
+Run it again after changing the plist template. Reloading the agent drops the
+keys loaded into it, so `ssh-add` them again afterwards.
+
+**An existing `~/bin/ssh-askpass-ui` is never replaced.** If it is already
+there, it must be a link to this checkout's `ssh-askpass-ui` or an identical,
+executable copy of it. Anything else (a link elsewhere, an outdated or modified
+copy) stops the script before it touches the agent. Remove the file yourself,
+or run `./install.sh --uninstall`, to switch between link and copy or to
+replace an outdated copy.
+
+**Why `~/bin` and not `~/.local/bin`.** Package managers and installers such as
+`uv tool`, `pipx` or the `claude` installer routinely drop and replace
+executables in `~/.local/bin`. Keeping the askpass out of that directory means
+no tool update can overwrite or replace the program your agent runs on every
+confirm/PIN prompt by accident. See [Security notes](#security-notes).
+
+**Link or copy?** Linking is the default, because the link keeps the askpass
+current with wherever it was installed from:
+
+- **Git checkout:** the program is `exec`'d fresh on every prompt, so a
+  `git pull` takes effect on the **next** dialog — no agent reload needed (you
+  only re-run `install.sh` when the *plist* changes). Git stores the script as
+  mode `100755`, so the executable bit survives clone/pull, and files git writes
+  locally get **no `com.apple.quarantine`**, so updates won't reintroduce the
+  Gatekeeper "could not verify" prompt.
+- **Package install:** the link points to the path `install.sh` was run
+  from, without resolving symlinks. Run it through the package manager's stable
+  path (e.g. Homebrew's `opt/` link, not the versioned `Cellar/` directory) and
+  upgrades update the askpass too.
+
+A copy (`--copy`) is a standalone snapshot that never changes on its own. To
+update it, remove it and run `./install.sh --copy` again.
+
+**Security:** the askpass runs in your ssh-agent's context on every confirm/PIN
+prompt, so the link target needs the same trust as `~/bin`. `install.sh`
+refuses to link to a directory or program that you don't own or that is
+group/world-writable. Don't link into a shared/multi-user checkout.
+
+**Why a private agent.** The system agent (`com.openssh.ssh-agent`) can't be
+used for this: its plist lives under SIP-protected
+`/System/Library/LaunchAgents`, so you can't add environment variables to it.
+And forcing askpass globally via `launchctl setenv SSH_ASKPASS_REQUIRE force`
+would leak into *every* GUI-session process, pushing your interactive `ssh`
+passphrase prompts into popups too. A dedicated agent keeps the askpass
+behaviour contained.
+
+To check on the agent:
 
 ```sh
-mkdir -p ~/bin
-ln -sf "$(pwd)/ssh-askpass-macos" ~/bin/ssh-askpass-macos
+launchctl print gui/$(id -u)/de.sektioneins.ssh-agent-ui | grep -E 'state|SSH_ASKPASS'
 ```
 
-Notes for Option B:
-
-- The program is `exec`'d fresh on every prompt, so a `git pull` takes effect on
-  the **next** dialog — no agent reload needed (you only reload the agent when
-  the *plist* changes).
-- Git stores the script as mode `100755`, so the executable bit survives
-  clone/pull. Files git writes locally get **no `com.apple.quarantine`**, so the
-  update path won't reintroduce the Gatekeeper "could not verify" prompt.
-- You can also skip `~/bin` entirely and point `SSH_ASKPASS` (step 2) straight at
-  the repo path — the symlink just gives a stable location if the repo moves.
-- **Security:** the askpass runs in your ssh-agent's context on every confirm/PIN
-  prompt, so keep the repo checkout **user-owned and not group/world-writable** —
-  same trust as `~/bin`. Don't symlink into a shared/multi-user checkout.
-
-### 2. Install the private agent LaunchAgent
-
-The system agent (`com.openssh.ssh-agent`) can't be used for this: its plist
-lives under SIP-protected `/System/Library/LaunchAgents`, so you can't add
-environment variables to it. And forcing askpass globally via
-`launchctl setenv SSH_ASKPASS_REQUIRE force` would leak into *every* GUI-session
-process, pushing your interactive `ssh` passphrase prompts into popups too.
-A dedicated agent keeps the askpass behaviour contained.
-
-Edit `de.sektioneins.ssh-agent-ui.plist` and replace the two placeholders:
-
-- the socket path → `/Users/<user>/.ssh/agent-ui.sock`
-- `SSH_ASKPASS` → `/Users/<user>/bin/ssh-askpass-macos`
-
-> Replace `<user>` with your own short username (`echo $HOME`). launchd does not
-> expand `~`, so these must be absolute paths.
-
-Then load it:
-
-```sh
-cp de.sektioneins.ssh-agent-ui.plist ~/Library/LaunchAgents/
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/de.sektioneins.ssh-agent-ui.plist
-launchctl print gui/$(id -u)/de.sektioneins.ssh-agent-ui | grep -E 'state|SSH_ASKPASS'   # verify it's running
-```
-
-To reload after editing the plist:
-
-```sh
-launchctl bootout gui/$(id -u)/de.sektioneins.ssh-agent-ui 2>/dev/null
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/de.sektioneins.ssh-agent-ui.plist
-```
-
-**Upgrading from the old `com.user.ssh-agent-ui` label:** remove the old agent
-first, otherwise both agents compete for `~/.ssh/agent-ui.sock`:
-
-```sh
-launchctl bootout gui/$(id -u)/com.user.ssh-agent-ui 2>/dev/null
-rm -f ~/Library/LaunchAgents/com.user.ssh-agent-ui.plist
-```
-
-### 3. Point ssh at the private agent
+### 2. Point ssh at the private agent
 
 There are two ways, and you'll usually want **both** — they cover different
 tools and don't conflict.
@@ -203,9 +191,9 @@ If the key also has a PIN, you'll get the hidden-answer PIN dialog first.
 ### Quick standalone test of the dialogs
 
 ```sh
-SSH_ASKPASS_PROMPT=none    ~/bin/ssh-askpass-macos "Touch your security key"   # presence notice (close it)
-SSH_ASKPASS_PROMPT=confirm ~/bin/ssh-askpass-macos "Allow use of key X?"; echo "exit=$?"   # Allow->exit 0, Deny->1
-SSH_ASKPASS_PROMPT=        ~/bin/ssh-askpass-macos "Enter passphrase"          # secret echoed to stdout
+SSH_ASKPASS_PROMPT=none    ~/bin/ssh-askpass-ui "Touch your security key"   # presence notice (close it)
+SSH_ASKPASS_PROMPT=confirm ~/bin/ssh-askpass-ui "Allow use of key X?"; echo "exit=$?"   # Allow->exit 0, Deny->1
+SSH_ASKPASS_PROMPT=        ~/bin/ssh-askpass-ui "Enter passphrase"          # secret echoed to stdout
 ```
 
 ## Scope & limitations
@@ -262,9 +250,9 @@ The askpass program is intentionally pure AppleScript:
 ## Uninstall
 
 ```sh
-launchctl bootout gui/$(id -u)/de.sektioneins.ssh-agent-ui
-rm ~/Library/LaunchAgents/de.sektioneins.ssh-agent-ui.plist
-rm ~/bin/ssh-askpass-macos
-# remove the SSH_AUTH_SOCK export from ~/.zshrc
-# remove the `Host * / IdentityAgent` block from ~/.ssh/config
+./install.sh --uninstall
 ```
+
+This unloads the agent and removes the plist and `~/bin/ssh-askpass-ui`. Then
+remove the `SSH_AUTH_SOCK` export from `~/.zshrc` and the
+`Host * / IdentityAgent` block from `~/.ssh/config`.

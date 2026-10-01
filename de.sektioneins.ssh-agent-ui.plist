@@ -11,10 +11,10 @@
      EVERY process in your GUI session, forcing interactive `ssh` passphrase
      prompts into popups too. Scoping the env to a dedicated agent avoids that.
 
-  Install:
-    install -m 755 ssh-askpass-macos ~/bin/ssh-askpass-macos   # edit path below to match
-    cp de.sektioneins.ssh-agent-ui.plist ~/Library/LaunchAgents/
-    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/de.sektioneins.ssh-agent-ui.plist
+  This is a template. Install it with ./install.sh, which fills in the
+  /Users/CHANGEME paths (socket path = ProgramArguments index 3) and loads it.
+  Don't copy it to ~/Library/LaunchAgents by hand.
+
   Then point your shell at it:
     export SSH_AUTH_SOCK="$HOME/.ssh/agent-ui.sock"
   Load keys with confirmation required:
@@ -37,7 +37,7 @@
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>SSH_ASKPASS</key>
-		<string>/Users/CHANGEME/bin/ssh-askpass-macos</string>
+		<string>/Users/CHANGEME/bin/ssh-askpass-ui</string>
 		<key>SSH_ASKPASS_REQUIRE</key>
 		<string>force</string>
 	</dict>

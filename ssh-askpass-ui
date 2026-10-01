@@ -1,6 +1,6 @@
 #!/usr/bin/osascript
 --
--- ssh-askpass-macos — pure-AppleScript SSH_ASKPASS bridge for macOS.
+-- ssh-askpass-ui — pure-AppleScript SSH_ASKPASS bridge for macOS.
 --
 -- OpenSSH execs this program with the prompt text as argv[1] and selects the
 -- behaviour via the SSH_ASKPASS_PROMPT environment variable (see readpass.c:
