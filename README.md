@@ -17,7 +17,7 @@ missing program plus the glue to wire it into a launchd agent.
 | File | What it is |
 |------|------------|
 | `ssh-askpass-macos` | Pure-AppleScript (`#!/usr/bin/osascript`) askpass program. |
-| `com.user.ssh-agent-ui.plist` | LaunchAgent running a *private* `ssh-agent` with askpass enabled. |
+| `de.sektioneins.ssh-agent-ui.plist` | LaunchAgent running a *private* `ssh-agent` with askpass enabled. |
 | `README.md` | This file. |
 
 ## How it works
@@ -47,6 +47,13 @@ Two rules from OpenSSH's `readpass.c` shape the whole design:
 ## Setup
 
 ### 1. Install the askpass program
+
+The program goes into `~/bin`, deliberately **not** `~/.local/bin`. Package
+managers and installers such as `uv tool`, `pipx` or the `claude` installer
+routinely drop and replace executables in `~/.local/bin`. Keeping the askpass
+out of that directory means no tool update can overwrite or replace the
+program your agent runs on every confirm/PIN prompt by accident. See
+[Security notes](#security-notes).
 
 Pick one of two approaches.
 
@@ -90,7 +97,7 @@ environment variables to it. And forcing askpass globally via
 process, pushing your interactive `ssh` passphrase prompts into popups too.
 A dedicated agent keeps the askpass behaviour contained.
 
-Edit `com.user.ssh-agent-ui.plist` and replace the three placeholders:
+Edit `de.sektioneins.ssh-agent-ui.plist` and replace the two placeholders:
 
 - the socket path → `/Users/<user>/.ssh/agent-ui.sock`
 - `SSH_ASKPASS` → `/Users/<user>/bin/ssh-askpass-macos`
@@ -101,16 +108,24 @@ Edit `com.user.ssh-agent-ui.plist` and replace the three placeholders:
 Then load it:
 
 ```sh
-cp com.user.ssh-agent-ui.plist ~/Library/LaunchAgents/
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.user.ssh-agent-ui.plist
-launchctl print gui/$(id -u)/com.user.ssh-agent-ui | grep -E 'state|SSH_ASKPASS'   # verify it's running
+cp de.sektioneins.ssh-agent-ui.plist ~/Library/LaunchAgents/
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/de.sektioneins.ssh-agent-ui.plist
+launchctl print gui/$(id -u)/de.sektioneins.ssh-agent-ui | grep -E 'state|SSH_ASKPASS'   # verify it's running
 ```
 
 To reload after editing the plist:
 
 ```sh
+launchctl bootout gui/$(id -u)/de.sektioneins.ssh-agent-ui 2>/dev/null
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/de.sektioneins.ssh-agent-ui.plist
+```
+
+**Upgrading from the old `com.user.ssh-agent-ui` label:** remove the old agent
+first, otherwise both agents compete for `~/.ssh/agent-ui.sock`:
+
+```sh
 launchctl bootout gui/$(id -u)/com.user.ssh-agent-ui 2>/dev/null
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.user.ssh-agent-ui.plist
+rm -f ~/Library/LaunchAgents/com.user.ssh-agent-ui.plist
 ```
 
 ### 3. Point ssh at the private agent
@@ -152,15 +167,27 @@ explicitly instead: `SSH_AUTH_SOCK=~/.ssh/agent-ui.sock ssh-add -c …`.
 
 ### Agent key-use confirmation (`ssh-add -c`)
 
-Load any key with `-c` so the agent prompts on every use:
+Load a key with `-c` so the agent prompts on every use:
 
 ```sh
 ssh-add -c ~/.ssh/id_ed25519          # ordinary key, confirm each use
-ssh-add -c ~/.ssh/id_ed25519_sk       # FIDO2/SK key, confirm each use
 ```
 
 Now each authentication pops a **Deny / Allow** dialog. Allow approves that one
 signature; Deny (or Escape / closing the window) refuses it.
+
+**FIDO2/SK keys usually don't need `-c`.** By default an SK key requires a
+physical touch for every signature, and the agent shows the presence dialog
+(below) each time, so the touch already is the per-use confirmation. Adding
+`-c` just puts an extra Allow/Deny click in front of the touch.
+
+The exception is a key created with `ssh-keygen -O no-touch-required`: the
+agent signs with it silently, with no dialog and no touch. Always load those
+with `-c`:
+
+```sh
+ssh-add -c ~/.ssh/id_ed25519_sk       # no-touch-required SK key: confirm each use
+```
 
 ### FIDO2 / security-key touch notification
 
@@ -225,12 +252,18 @@ The askpass program is intentionally pure AppleScript:
 - **`confirm` fails closed** — Deny is the cancel button and there is no default
   button, so Escape, closing the window, or a stray Enter all deny; only a
   deliberate click on Allow approves key use.
+- **Installed outside `~/.local/bin`** — the agent runs whatever file
+  `SSH_ASKPASS` points to, so that path should only change when you change it.
+  `~/.local/bin` is shared with installers (`uv tool`, `pipx`, `claude`, …)
+  that write and replace executables there on their own; `~/bin` keeps the
+  askpass out of their way. This guards against accidental replacement, not
+  against malware: anything running as your user can still write to `~/bin`.
 
 ## Uninstall
 
 ```sh
-launchctl bootout gui/$(id -u)/com.user.ssh-agent-ui
-rm ~/Library/LaunchAgents/com.user.ssh-agent-ui.plist
+launchctl bootout gui/$(id -u)/de.sektioneins.ssh-agent-ui
+rm ~/Library/LaunchAgents/de.sektioneins.ssh-agent-ui.plist
 rm ~/bin/ssh-askpass-macos
 # remove the SSH_AUTH_SOCK export from ~/.zshrc
 # remove the `Host * / IdentityAgent` block from ~/.ssh/config

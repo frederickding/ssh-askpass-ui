@@ -13,17 +13,20 @@
 
   Install:
     install -m 755 ssh-askpass-macos ~/bin/ssh-askpass-macos   # edit path below to match
-    cp com.user.ssh-agent-ui.plist ~/Library/LaunchAgents/
-    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.user.ssh-agent-ui.plist
+    cp de.sektioneins.ssh-agent-ui.plist ~/Library/LaunchAgents/
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/de.sektioneins.ssh-agent-ui.plist
   Then point your shell at it:
     export SSH_AUTH_SOCK="$HOME/.ssh/agent-ui.sock"
   Load keys with confirmation required:
-    ssh-add -c ~/.ssh/id_ed25519_sk
+    ssh-add -c ~/.ssh/id_ed25519
+  SK keys that require touch (the default) are already confirmed by the touch,
+  so -c is optional for them. SK keys created with -O no-touch-required sign
+  without any prompt -> always load those with -c.
 -->
 <plist version="1.0">
 <dict>
 	<key>Label</key>
-	<string>com.user.ssh-agent-ui</string>
+	<string>de.sektioneins.ssh-agent-ui</string>
 	<key>ProgramArguments</key>
 	<array>
 		<string>/usr/bin/ssh-agent</string>
