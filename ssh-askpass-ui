@@ -2,6 +2,11 @@
 --
 -- ssh-askpass-ui — pure-AppleScript SSH_ASKPASS bridge for macOS.
 --
+-- Copyright 2026 SektionEins GmbH / Ben Fuhrmannek
+-- SPDX-License-Identifier: Apache-2.0
+-- Licensed under the Apache License, Version 2.0; see the LICENSE file or
+-- http://www.apache.org/licenses/LICENSE-2.0
+--
 -- OpenSSH execs this program with the prompt text as argv[1] and selects the
 -- behaviour via the SSH_ASKPASS_PROMPT environment variable (see readpass.c:
 -- ssh_askpass / read_passphrase / ask_permission / notify_start in this tree):
