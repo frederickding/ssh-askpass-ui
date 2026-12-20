@@ -6,19 +6,18 @@ Native macOS dialogs for two things OpenSSH normally only surfaces on a terminal
 2. **Agent key-use confirmation** — the Allow/Deny prompt for keys loaded with
    `ssh-add -c`.
 
-It works with the **Apple-shipped binaries** (`/usr/bin/ssh`, `ssh-agent`,
-`ssh-add`, `OpenSSH_10.2p1`) — no rebuild required. Those binaries retain the
-full `SSH_ASKPASS` code path; macOS just doesn't ship an askpass *program* (the
-compiled default `/usr/X11R6/bin/ssh-askpass` doesn't exist here). This is that
-missing program plus the glue to wire it into a launchd agent.
+It works with **Homebrew OpenSSH** (`/opt/homebrew/bin/ssh-agent`) — no rebuild
+required. OpenSSH keeps the full `SSH_ASKPASS` code path; macOS just doesn't
+ship an askpass *program*. This is that missing program plus the glue to wire it
+into a launchd agent.
 
 ## Files
 
 | File | What it is |
 |------|------------|
 | `ssh-askpass-ui` | Pure-AppleScript (`#!/usr/bin/osascript`) askpass program. |
-| `de.sektioneins.ssh-agent-ui.plist` | LaunchAgent template: a *private* `ssh-agent` with askpass enabled. |
-| `install.sh` | Installs/uninstalls the askpass and the LaunchAgent for the current user. |
+| `com.homebrew.ssh-agent.plist` | LaunchAgent: Homebrew's `ssh-agent` on launchd's `SSH_AUTH_SOCK`, with askpass enabled. |
+| `install.sh` | Installs/uninstalls the askpass (`/usr/local/bin`) and the LaunchAgent. |
 | `README.md` | This file. |
 
 ## How it works
@@ -47,109 +46,44 @@ Two rules from OpenSSH's `readpass.c` shape the whole design:
 
 ## Setup
 
-### 1. Install the askpass and the agent
+Prerequisite: `brew install openssh` (the plist hardcodes the Apple-silicon
+prefix `/opt/homebrew`).
 
-Run `install.sh` from the repo checkout:
+Run `install.sh` from the repo checkout as your own user (not root):
 
 ```sh
-./install.sh            # link ~/bin/ssh-askpass-ui to this checkout (default)
-./install.sh --copy     # or: install a standalone copy
+./install.sh
 ```
 
 The script:
 
-1. links (or copies) the askpass program to `~/bin/ssh-askpass-ui`;
-2. writes `~/Library/LaunchAgents/de.sektioneins.ssh-agent-ui.plist` from the
-   template in this repo and fills in your absolute paths, since launchd does
-   not expand `~`;
-3. (re)loads the agent and checks that it answers on `~/.ssh/agent-ui.sock`.
+1. copies the askpass program to `/usr/local/bin/ssh-askpass-ui` with `sudo`
+   (creating the directory if needed);
+2. installs `com.homebrew.ssh-agent.plist` unmodified into
+   `~/Library/LaunchAgents`;
+3. (re)loads the agent and checks that it answers on launchd's `SSH_AUTH_SOCK`.
 
-Run it again after changing the plist template. Reloading the agent drops the
-keys loaded into it, so `ssh-add` them again afterwards.
+Re-run it to update the installed askpass or plist. Reloading the agent drops
+the keys loaded into it, so `ssh-add` them again afterwards.
 
-**An existing `~/bin/ssh-askpass-ui` is never replaced.** If it is already
-there, it must be a link to this checkout's `ssh-askpass-ui` or an identical,
-executable copy of it. Anything else (a link elsewhere, an outdated or modified
-copy) stops the script before it touches the agent. Remove the file yourself,
-or run `./install.sh --uninstall`, to switch between link and copy or to
-replace an outdated copy.
+The agent reuses the `SSH_AUTH_SOCK` that launchd already provides (set by
+`com.openssh.ssh-agent`): it removes that socket file and binds Homebrew's
+`ssh-agent` there, so no `~/.zshrc` or `~/.ssh/config` changes are needed.
+Things to know:
 
-**Why `~/bin` and not `~/.local/bin`.** Package managers and installers such as
-`uv tool`, `pipx` or the `claude` installer routinely drop and replace
-executables in `~/.local/bin`. Keeping the askpass out of that directory means
-no tool update can overwrite or replace the program your agent runs on every
-confirm/PIN prompt by accident. See [Security notes](#security-notes).
-
-**Link or copy?** Linking is the default, because the link keeps the askpass
-current with wherever it was installed from:
-
-- **Git checkout:** the program is `exec`'d fresh on every prompt, so a
-  `git pull` takes effect on the **next** dialog — no agent reload needed (you
-  only re-run `install.sh` when the *plist* changes). Git stores the script as
-  mode `100755`, so the executable bit survives clone/pull, and files git writes
-  locally get **no `com.apple.quarantine`**, so updates won't reintroduce the
-  Gatekeeper "could not verify" prompt.
-- **Package install:** the link points to the path `install.sh` was run
-  from, without resolving symlinks. Run it through the package manager's stable
-  path (e.g. Homebrew's `opt/` link, not the versioned `Cellar/` directory) and
-  upgrades update the askpass too.
-
-A copy (`--copy`) is a standalone snapshot that never changes on its own. To
-update it, remove it and run `./install.sh --copy` again.
-
-**Security:** the askpass runs in your ssh-agent's context on every confirm/PIN
-prompt, so the link target needs the same trust as `~/bin`. `install.sh`
-refuses to link to a directory or program that you don't own or that is
-group/world-writable. Don't link into a shared/multi-user checkout.
-
-**Why a private agent.** The system agent (`com.openssh.ssh-agent`) can't be
-used for this: its plist lives under SIP-protected
-`/System/Library/LaunchAgents`, so you can't add environment variables to it.
-And forcing askpass globally via `launchctl setenv SSH_ASKPASS_REQUIRE force`
-would leak into *every* GUI-session process, pushing your interactive `ssh`
-passphrase prompts into popups too. A dedicated agent keeps the askpass
-behaviour contained.
+- Keys already loaded into the system agent are dropped when the socket is
+  replaced.
+- The plist has no `KeepAlive`; if the agent exits, it is not restarted until
+  you run `./install.sh` again or log in again.
+- `SSH_ASKPASS_REQUIRE=force` is set only in this agent's environment, so
+  interactive `ssh` passphrase prompts in Terminal are unaffected.
 
 To check on the agent:
 
 ```sh
-launchctl print gui/$(id -u)/de.sektioneins.ssh-agent-ui | grep -E 'state|SSH_ASKPASS'
+launchctl print gui/$(id -u)/com.homebrew.ssh-agent | grep -E 'state|SSH_ASKPASS'
+ssh-add -l
 ```
-
-### 2. Point ssh at the private agent
-
-There are two ways, and you'll usually want **both** — they cover different
-tools and don't conflict.
-
-**A. `IdentityAgent` in `~/.ssh/config` (for `ssh`/`scp`/`sftp`).** This is the
-robust, shell-independent way: it applies even to GUI apps that shell out to
-`ssh`, regardless of `$SSH_AUTH_SOCK`.
-
-```ssh-config
-Host *
-    IdentityAgent ~/.ssh/agent-ui.sock
-```
-
-`IdentityAgent` overrides `$SSH_AUTH_SOCK`, supports `~`, the `%d`/`%h`/`%u`
-tokens and `$VAR` expansion, and accepts `none` to disable agent use. **But it
-is read only by `ssh`** — `ssh-add` and `ssh-agent` ignore it entirely.
-
-**B. `SSH_AUTH_SOCK` in `~/.zshrc` (for `ssh-add`).** `ssh-add` only ever uses
-this env var, so you need it to load keys into the private agent:
-
-```sh
-export SSH_AUTH_SOCK="$HOME/.ssh/agent-ui.sock"
-```
-
-Open a new shell (or `source ~/.zshrc`) and confirm:
-
-```sh
-echo "$SSH_AUTH_SOCK"        # -> /Users/<user>/.ssh/agent-ui.sock
-ssh-add -l                   # talks to the private agent (empty list at first)
-```
-
-If you set only `IdentityAgent` and skip the export, prefix `ssh-add` calls
-explicitly instead: `SSH_AUTH_SOCK=~/.ssh/agent-ui.sock ssh-add -c …`.
 
 ## Usage
 
@@ -191,9 +125,9 @@ If the key also has a PIN, you'll get the hidden-answer PIN dialog first.
 ### Quick standalone test of the dialogs
 
 ```sh
-SSH_ASKPASS_PROMPT=none    ~/bin/ssh-askpass-ui "Touch your security key"   # presence notice (close it)
-SSH_ASKPASS_PROMPT=confirm ~/bin/ssh-askpass-ui "Allow use of key X?"; echo "exit=$?"   # Allow->exit 0, Deny->1
-SSH_ASKPASS_PROMPT=        ~/bin/ssh-askpass-ui "Enter passphrase"          # secret echoed to stdout
+SSH_ASKPASS_PROMPT=none    /usr/local/bin/ssh-askpass-ui "Touch your security key"   # presence notice (close it)
+SSH_ASKPASS_PROMPT=confirm /usr/local/bin/ssh-askpass-ui "Allow use of key X?"; echo "exit=$?"   # Allow->exit 0, Deny->1
+SSH_ASKPASS_PROMPT=        /usr/local/bin/ssh-askpass-ui "Enter passphrase"          # secret echoed to stdout
 ```
 
 ## Scope & limitations
@@ -218,12 +152,12 @@ implementation with a similar goal. Key differences:
 
 | Feature | theseal/ssh-askpass | askpass-ui |
 |---------|---------------------|-------------|
-| **Agent strategy** | `launchctl setenv` to inject askpass into the *system* `ssh-agent`, then stops/restarts it | Runs a **private** launchd agent with `SSH_ASKPASS_REQUIRE=force`; system agent untouched |
+| **Agent strategy** | `launchctl setenv` to inject askpass into the *system* `ssh-agent`, then stops/restarts it | Runs a Homebrew `ssh-agent` launchd agent with `SSH_ASKPASS_REQUIRE=force` on the system agent's socket path; no global environment changes |
 | **Prompt scope** | Handles `ssh` host-key prompts too (`host key ...`) | Only the three `SSH_ASKPASS_PROMPT` modes: `none`, `confirm`, passphrase/PIN |
 | **FIDO2/SK touch** | Dialog auto-closes after 15 s timeout | Stays up until OpenSSH SIGTERMs it (300 s safety net) |
 | **Button defaults** | "OK" is the default for simple dialogs | **Deny is default** — fails closed for confirmation prompts |
 | **Sudo support** | Also sets `SUDO_ASKPASS` | SSH-only |
-| **Install complexity** | Requires stopping the system agent | Zero impact on system agent; parallel setup |
+| **Install complexity** | Requires stopping the system agent | One `install.sh` run; needs Homebrew OpenSSH and `sudo` for `/usr/local/bin` |
 
 ## Security notes
 
@@ -240,12 +174,10 @@ The askpass program is intentionally pure AppleScript:
 - **`confirm` fails closed** — Deny is the cancel button and there is no default
   button, so Escape, closing the window, or a stray Enter all deny; only a
   deliberate click on Allow approves key use.
-- **Installed outside `~/.local/bin`** — the agent runs whatever file
-  `SSH_ASKPASS` points to, so that path should only change when you change it.
-  `~/.local/bin` is shared with installers (`uv tool`, `pipx`, `claude`, …)
-  that write and replace executables there on their own; `~/bin` keeps the
-  askpass out of their way. This guards against accidental replacement, not
-  against malware: anything running as your user can still write to `~/bin`.
+- **Installed to `/usr/local/bin`, root-owned** — the agent runs whatever file
+  `SSH_ASKPASS` points to, so changing it requires `sudo` rather than just
+  write access as your user. `install.sh` installs a copy, not a link into a
+  user-writable checkout.
 
 ## Uninstall
 
@@ -253,6 +185,5 @@ The askpass program is intentionally pure AppleScript:
 ./install.sh --uninstall
 ```
 
-This unloads the agent and removes the plist and `~/bin/ssh-askpass-ui`. Then
-remove the `SSH_AUTH_SOCK` export from `~/.zshrc` and the
-`Host * / IdentityAgent` block from `~/.ssh/config`.
+This unloads the agent and removes the plist and `/usr/local/bin/ssh-askpass-ui`
+(with `sudo`). Log out and back in so launchd restores the system agent socket.

@@ -1,37 +1,31 @@
 #!/bin/sh
 #
-# install.sh — install or remove ssh-askpass-ui and its private ssh-agent
+# install.sh — install or remove ssh-askpass-ui and the Homebrew ssh-agent
 # LaunchAgent for the current user.
 #
-#   ./install.sh              link ~/bin/ssh-askpass-ui to this checkout and
-#                             (re)load the agent
-#   ./install.sh --copy       install a standalone copy instead of the link
+#   ./install.sh              install ssh-askpass-ui to /usr/local/bin (via
+#                             sudo) and (re)load the agent
 #   ./install.sh --uninstall  unload the agent and remove the installed files
 #
-# Linking is the default: in a git checkout, `git pull` updates the askpass in
-# place; in a package install, run this script through the package's stable
-# path (e.g. Homebrew's opt/ link, not the versioned Cellar) so upgrades do.
+# Run it as yourself, not root; sudo is used only for /usr/local/bin. Re-run it
+# to update the installed askpass. Requires Homebrew OpenSSH
+# (/opt/homebrew/bin/ssh-agent).
 #
-# An existing ~/bin/ssh-askpass-ui is never replaced. It must already be that
-# same link or an identical copy, otherwise the script stops.
-#
-# Shell and ssh configuration (SSH_AUTH_SOCK, IdentityAgent) is left to you;
-# see README.md.
+# Shell and ssh configuration is not needed: the agent reuses the SSH_AUTH_SOCK
+# that launchd already provides; see README.md.
 
 set -eu
 
-LABEL=de.sektioneins.ssh-agent-ui
+LABEL=com.homebrew.ssh-agent
 PROGRAM=ssh-askpass-ui
+BREW_AGENT=/opt/homebrew/bin/ssh-agent
 
-# Logical, not physical (-P): the link must keep the path we were invoked
-# through, e.g. a package manager's stable symlink rather than a versioned dir.
 REPO=$(cd "$(dirname "$0")" && pwd)
 SOURCE=$REPO/$PROGRAM
-BIN_DIR=$HOME/bin
+BIN_DIR=/usr/local/bin
 ASKPASS=$BIN_DIR/$PROGRAM
 AGENTS_DIR=$HOME/Library/LaunchAgents
 PLIST=$AGENTS_DIR/$LABEL.plist
-SOCKET=$HOME/.ssh/agent-ui.sock
 DOMAIN=gui/$(id -u)
 
 usage() {
@@ -54,74 +48,39 @@ unload_agent() {
 	fi
 }
 
+# The socket path launchd hands to every job in the GUI domain.
+agent_socket() {
+	launchctl getenv SSH_AUTH_SOCK
+}
+
 # ssh-add -l exits 2 only if it cannot talk to an agent at all.
 agent_responds() {
+	sock=$(agent_socket)
+	[ -n "$sock" ] || return 1
 	rc=0
-	SSH_AUTH_SOCK=$SOCKET ssh-add -l >/dev/null 2>&1 || rc=$?
+	SSH_AUTH_SOCK=$sock ssh-add -l >/dev/null 2>&1 || rc=$?
 	[ "$rc" -ne 2 ]
 }
 
-# ssh-agent -a cannot bind over an existing socket file. Remove a stale one,
-# but never one that another agent is still serving.
-clear_socket() {
-	[ -S "$SOCKET" ] || return 0
-	! agent_responds ||
-		die "another agent is still serving $SOCKET; stop it first"
-	rm -f "$SOCKET"
-}
-
-# The agent runs the askpass on every confirm/PIN prompt, so a linked
-# checkout must be as private as ~/bin: owned by us, not group/world-writable.
-check_private() {
-	[ "$(stat -L -f %u "$1")" = "$(id -u)" ] ||
-		die "$1 is not owned by you; refusing to link to it"
-	[ $(( 0$(stat -L -f %Lp "$1") & 022 )) -eq 0 ] ||
-		die "$1 is group- or world-writable; refusing to link to it"
-}
-
 install_askpass() {
-	if [ -L "$ASKPASS" ]; then
-		target=$(readlink "$ASKPASS")
-		[ "$target" = "$SOURCE" ] ||
-			die "$ASKPASS links to $target, not $SOURCE; remove it first"
-		check_private "$REPO"
-		check_private "$SOURCE"
-		echo "$ASKPASS already links to $SOURCE"
-	elif [ -e "$ASKPASS" ]; then
-		if ! { [ -f "$ASKPASS" ] && [ -x "$ASKPASS" ] && cmp -s "$ASKPASS" "$SOURCE"; }; then
-			die "$ASKPASS exists and is not an identical, executable copy of $SOURCE; remove it first"
+	if [ -e "$ASKPASS" ] || [ -L "$ASKPASS" ]; then
+		{ [ -f "$ASKPASS" ] && [ ! -L "$ASKPASS" ]; } ||
+			die "$ASKPASS exists and is not a regular file; remove it first"
+		if cmp -s "$ASKPASS" "$SOURCE" && [ -x "$ASKPASS" ]; then
+			echo "$ASKPASS is already up to date"
+			return 0
 		fi
-		echo "$ASKPASS is already an identical copy of $SOURCE"
-	elif [ "$1" = link ]; then
-		check_private "$REPO"
-		check_private "$SOURCE"
-		mkdir -p "$BIN_DIR"
-		ln -s "$SOURCE" "$ASKPASS"
-		echo "Linked $ASKPASS -> $SOURCE"
-	else
-		mkdir -p "$BIN_DIR"
-		install -m 755 "$SOURCE" "$ASKPASS"
-		echo "Installed $ASKPASS"
+		echo "Updating $ASKPASS"
 	fi
+	sudo mkdir -p "$BIN_DIR"
+	sudo install -m 755 "$SOURCE" "$ASKPASS"
+	echo "Installed $ASKPASS"
 }
 
-# Fill the absolute paths into the template; launchd does not expand ~.
 install_plist() {
-	tmp=$(mktemp "${TMPDIR:-/tmp}/$LABEL.XXXXXX")
-	trap 'rm -f "$tmp"' EXIT
-	cp "$REPO/$LABEL.plist" "$tmp"
-
-	[ "$(plutil -extract ProgramArguments.2 raw "$tmp")" = "-a" ] ||
-		die "unexpected ProgramArguments in template; expected socket path at index 3"
-	plutil -remove ProgramArguments.3 "$tmp"
-	plutil -insert ProgramArguments.3 -string "$SOCKET" "$tmp"
-	plutil -replace EnvironmentVariables.SSH_ASKPASS -string "$ASKPASS" "$tmp"
-
-	plutil -lint -s "$tmp" || die "generated plist is invalid"
-	! grep -q CHANGEME "$tmp" || die "generated plist still contains CHANGEME"
-
+	plutil -lint -s "$REPO/$LABEL.plist" || die "$REPO/$LABEL.plist is invalid"
 	mkdir -p "$AGENTS_DIR"
-	install -m 644 "$tmp" "$PLIST"
+	install -m 644 "$REPO/$LABEL.plist" "$PLIST"
 	echo "Installed $PLIST"
 }
 
@@ -142,39 +101,32 @@ load_agent() {
 	i=0
 	until agent_responds; do
 		i=$((i + 1))
-		[ "$i" -lt 5 ] || die "agent loaded, but does not answer on $SOCKET; check: launchctl print $DOMAIN/$LABEL"
+		[ "$i" -lt 5 ] || die "agent loaded, but does not answer on \$SSH_AUTH_SOCK; check: launchctl print $DOMAIN/$LABEL"
 		sleep 1
 	done
-	echo "Loaded $LABEL, listening on $SOCKET"
+	echo "Loaded $LABEL, listening on $(agent_socket)"
 }
 
 do_install() {
-	[ -d "$HOME/.ssh" ] || mkdir -m 700 "$HOME/.ssh"
-	install_askpass "$1"
+	[ -x "$BREW_AGENT" ] || die "$BREW_AGENT not found; run: brew install openssh"
+	[ -n "$(agent_socket)" ] || die "launchd has no SSH_AUTH_SOCK; log out and back in"
+	install_askpass
 	install_plist
 	unload_agent
-	clear_socket
 	load_agent
-	cat <<EOF
-
-Done. If you haven't yet, point ssh at the agent (see README.md):
-  ~/.zshrc:       export SSH_AUTH_SOCK="\$HOME/.ssh/agent-ui.sock"
-  ~/.ssh/config:  Host *
-                      IdentityAgent ~/.ssh/agent-ui.sock
-EOF
+	echo
+	echo "Done. Load keys with confirmation using: ssh-add -c <key>"
 }
 
 do_uninstall() {
 	unload_agent
-	rm -f "$PLIST" "$ASKPASS"
-	if [ -S "$SOCKET" ] && ! agent_responds; then
-		rm -f "$SOCKET"
-	fi
+	rm -f "$PLIST"
+	sudo rm -f "$ASKPASS"
 	echo "Removed $PLIST and $ASKPASS"
 	cat <<EOF
 
-Remove the SSH_AUTH_SOCK export from ~/.zshrc and the IdentityAgent
-line from ~/.ssh/config yourself.
+Log out and back in (or reboot) so launchd restores the system ssh-agent
+socket.
 EOF
 }
 
@@ -183,8 +135,7 @@ EOF
 [ $# -le 1 ] || { usage >&2; exit 2; }
 
 case ${1-} in
-	'')          do_install link ;;
-	--copy)      do_install copy ;;
+	'')          do_install ;;
 	--uninstall) do_uninstall ;;
 	-h|--help)   usage ;;
 	*)           usage >&2; exit 2 ;;
